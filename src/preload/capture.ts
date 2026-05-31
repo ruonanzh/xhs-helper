@@ -2,15 +2,25 @@
 // 通过 MutationObserver 观察已渲染的弹幕/事件节点并经 IPC 上报。
 import { ipcRenderer } from 'electron'
 import { DEFAULT_SELECTORS, IPC, LiveEvent, LiveEventType, SelectorConfig } from '@shared/types'
-import { classify, normalizeText, parseCount, splitNickContent } from '@shared/extract'
+import {
+  classify,
+  isUiNoise,
+  normalizeText,
+  parseCount,
+  parseLikeTotal,
+  splitNickContent
+} from '@shared/extract'
 
 let cfg: SelectorConfig = DEFAULT_SELECTORS
 let observer: MutationObserver | null = null
 let onlineTimer: ReturnType<typeof setInterval> | null = null
 
-// 去重：最近出现过的文本，避免同一节点重复上报
+// 去重：优先用每条消息的唯一 custom-key（小红书虚拟列表会重渲染老节点，
+// 仅靠文本会让老弹幕反复出现）；没有 custom-key 时退回到文本+短窗口去重。
 const recent = new Map<string, number>()
-const DEDUP_WINDOW_MS = 4000
+const TEXT_WINDOW_MS = 4000
+const KEY_WINDOW_MS = 10 * 60 * 1000
+const MAX_WINDOW_MS = KEY_WINDOW_MS
 
 let seq = 0
 function makeId(): string {
@@ -18,15 +28,22 @@ function makeId(): string {
   return `${Date.now()}-${seq}`
 }
 
-function isDuplicate(key: string): boolean {
+function dedupInfo(el: Element, fullText: string): { key: string; windowMs: number } {
+  const host = el.closest?.('[custom-key]')
+  const ck = host?.getAttribute('custom-key')
+  if (ck) return { key: `k:${ck}`, windowMs: KEY_WINDOW_MS }
+  return { key: `t:${fullText}`, windowMs: TEXT_WINDOW_MS }
+}
+
+function isDuplicate(key: string, windowMs: number): boolean {
   const now = Date.now()
-  // 清理过期项
+  // 清理过期项（按最大窗口）
   for (const [k, t] of recent) {
-    if (now - t > DEDUP_WINDOW_MS) recent.delete(k)
+    if (now - t > MAX_WINDOW_MS) recent.delete(k)
   }
-  if (recent.has(key)) return true
+  const last = recent.get(key)
   recent.set(key, now)
-  return false
+  return last !== undefined && now - last < windowMs
 }
 
 function emit(event: LiveEvent): void {
@@ -45,8 +62,13 @@ function buildEvent(el: Element): LiveEvent | null {
   const fullText = normalizeText((el as HTMLElement).innerText || el.textContent)
   if (!fullText) return null
 
-  // 去重键：节点文本 + 类型粗判
-  if (isDuplicate(fullText)) return null
+  // 启发式模式（未配置 item 选择器）下过滤播放器控件/系统文案；
+  // 一旦用户配置了 item 选择器即完全信任，不再降噪。
+  if (!cfg.item && isUiNoise(fullText)) return null
+
+  // 去重（优先 custom-key，退回文本）
+  const dk = dedupInfo(el, fullText)
+  if (isDuplicate(dk.key, dk.windowMs)) return null
 
   const type: LiveEventType = classify(fullText, cfg)
   const avatar = pickAvatar(el)
@@ -98,10 +120,18 @@ function handleAddedNode(node: Node): void {
   if (node.nodeType !== Node.ELEMENT_NODE) return
   const el = node as Element
 
-  // 调试模式：上报原始 HTML，便于用户配置选择器
+  // 调试模式：上报节点摘要(标签/类名/文本/HTML)，便于用户确定选择器
   if (cfg.debug) {
-    const html = (el.outerHTML || '').slice(0, 600)
-    if (html) ipcRenderer.send(IPC.captureRawNode, html)
+    const tag = el.tagName ? el.tagName.toLowerCase() : '?'
+    const cls = (el.getAttribute && el.getAttribute('class')) || ''
+    const text = normalizeText((el as HTMLElement).innerText || el.textContent).slice(0, 80)
+    const html = (el.outerHTML || '').slice(0, 400)
+    if (text || html) {
+      ipcRenderer.send(
+        IPC.captureRawNode,
+        `<${tag}${cls ? ` class="${cls}"` : ''}> text="${text}" | ${html}`
+      )
+    }
   }
 
   // 有配置 item 选择器时，仅处理匹配项
@@ -137,18 +167,31 @@ function startObserver(): void {
   observer.observe(root, { childList: true, subtree: true })
 }
 
-function startOnlinePoll(): void {
+function readText(selector: string): string {
+  if (!selector) return ''
+  const el = document.querySelector(selector)
+  if (!el) return ''
+  return normalizeText((el as HTMLElement).innerText || el.textContent)
+}
+
+let lastOnline: number | undefined
+let lastTotal: number | undefined
+
+// 轮询在线人数与累计点赞数，变化时上报 stats 事件
+function startStatsPoll(): void {
   if (onlineTimer) clearInterval(onlineTimer)
-  if (!cfg.onlineSelector) return
-  onlineTimer = setInterval(() => {
-    const el = document.querySelector(cfg.onlineSelector)
-    if (!el) return
-    const text = normalizeText((el as HTMLElement).innerText || el.textContent)
-    const n = parseCount(text)
-    if (n !== undefined) {
-      emit({ id: makeId(), type: 'stats', ts: Date.now(), online: n, content: text })
-    }
-  }, 3000)
+  if (!cfg.onlineSelector && !cfg.likeSelector) return
+  const tick = (): void => {
+    const online = cfg.onlineSelector ? parseCount(readText(cfg.onlineSelector)) : undefined
+    const total = cfg.likeSelector ? parseLikeTotal(readText(cfg.likeSelector)) : undefined
+    if (online === undefined && total === undefined) return
+    if (online === lastOnline && total === lastTotal) return
+    lastOnline = online
+    lastTotal = total
+    emit({ id: makeId(), type: 'stats', ts: Date.now(), online, total })
+  }
+  tick()
+  onlineTimer = setInterval(tick, 3000)
 }
 
 async function init(): Promise<void> {
@@ -160,7 +203,7 @@ async function init(): Promise<void> {
   }
   const boot = (): void => {
     startObserver()
-    startOnlinePoll()
+    startStatsPoll()
   }
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     boot()

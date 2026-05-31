@@ -139,6 +139,18 @@ button.primary {
   color: #fff;
   border-color: var(--brand);
 }
+button.danger {
+  color: #f87272;
+  border-color: rgba(248, 114, 114, 0.5);
+}
+button.danger:hover {
+  background: #f87272;
+  color: #fff;
+  border-color: #f87272;
+}
+button.block {
+  width: 100%;
+}
 
 .check {
   display: flex;

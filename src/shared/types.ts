@@ -53,6 +53,8 @@ export interface SelectorConfig {
   avatar: string
   /** 在线人数文本所在选择器（轮询读取） */
   onlineSelector: string
+  /** 累计点赞数文本所在选择器（轮询读取，如“2.5万赞”） */
+  likeSelector: string
   /** 关键词分类 */
   enterKeywords: string[]
   followKeywords: string[]
@@ -95,18 +97,24 @@ export interface AppSettings {
   filters: FilterSettings
 }
 
+// 默认选择器已按小红书直播页当前 DOM 结构预填：
+//   弹幕/点赞/关注/(自己)进场：.virtual-list-item > .msg-item > .msg-content
+//       昵称 span.nickname，内容 span.content（系统消息内容 span 无 class）
+//   折叠的“XX 来了”进场：.folded-interaction-content
+//       昵称 .folded-interaction-nickname，文本 .folded-interaction-text
+// 若小红书改版导致抓取失效，可在“选择器配置”里开启调试模式查看新结构后调整。
 export const DEFAULT_SELECTORS: SelectorConfig = {
   root: 'body',
-  item: '',
-  nickname: '',
-  content: '',
+  item: '.msg-item, .folded-interaction-content',
+  nickname: '.nickname, .folded-interaction-nickname',
+  content: '.content, .folded-interaction-text',
   avatar: 'img',
-  onlineSelector: '',
+  onlineSelector: '.online-count .count-number',
+  likeSelector: '.anchor-wrapper',
   enterKeywords: ['来了', '来啦', '进入直播间', '进了直播间'],
   followKeywords: ['关注了主播', '关注了', '关注主播'],
-  likeKeywords: ['点赞', '赞了', '点了', '个赞'],
-  giftKeywords: ['送出', '送给', '赠送', '送了']
-  ,
+  likeKeywords: ['点赞', '赞了', '点了', '个赞', '为主播点赞'],
+  giftKeywords: ['送出', '送给', '赠送', '送了'],
   debug: false
 }
 
@@ -135,13 +143,18 @@ export const IPC = {
   // control/overlay -> main
   loadUrl: 'capture:load-url',
   reload: 'capture:reload',
+  stopCapture: 'capture:stop',
   showCapture: 'capture:show',
   hideCapture: 'capture:hide',
+  quitApp: 'app:quit',
   getSettings: 'settings:get',
   setSettings: 'settings:set',
   setSelectors: 'capture:set-selectors',
   overlaySetIgnoreMouse: 'overlay:set-ignore-mouse',
   overlayResetPosition: 'overlay:reset-position',
+  // 日志
+  getLogPath: 'log:get-path',
+  openLogDir: 'log:open-dir',
   // main -> renderers (broadcast)
   liveEvent: 'live:event',
   captureStatus: 'capture:status',

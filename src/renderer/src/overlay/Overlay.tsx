@@ -12,6 +12,12 @@ const TYPE_META: Record<string, { icon: string; cls: string; label: string }> = 
   system: { icon: 'ℹ️', cls: 'ev-system', label: '' }
 }
 
+function formatCount(n: number): string {
+  if (n >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')}亿`
+  if (n >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')}万`
+  return `${n}`
+}
+
 function Row({ e, fontSize }: { e: LiveEvent; fontSize: number }): JSX.Element {
   const meta = TYPE_META[e.type] ?? TYPE_META.system
   return (
@@ -39,6 +45,7 @@ export function Overlay(): JSX.Element {
   const capture = useLiveStore((s) => s.capture)
 
   const [online, setOnline] = useState<number | undefined>(undefined)
+  const [totalLikes, setTotalLikes] = useState<number | undefined>(undefined)
   const listRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
 
@@ -47,6 +54,7 @@ export function Overlay(): JSX.Element {
     const offEvent = window.api.onLiveEvent((e) => {
       if (e.type === 'stats') {
         if (typeof e.online === 'number') setOnline(e.online)
+        if (typeof e.total === 'number') setTotalLikes(e.total)
         return
       }
       pushEvent(e)
@@ -81,7 +89,18 @@ export function Overlay(): JSX.Element {
     <div className="overlay-root" style={{ opacity: settings.overlay.opacity }}>
       <div className="titlebar">
         <span className="drag-region">⠿ 拖动</span>
-        <span className="online">{online !== undefined ? `在线 ${online}` : ''}</span>
+        <span className="stats">
+          {online !== undefined ? (
+            <span className="stat online" title="在线人数">
+              👁 {formatCount(online)}
+            </span>
+          ) : null}
+          {totalLikes !== undefined ? (
+            <span className="stat likes" title="累计点赞">
+              👍 {formatCount(totalLikes)}
+            </span>
+          ) : null}
+        </span>
         <span className={`dot ${capture.status}`} title={capture.status} />
       </div>
       <div className="list" ref={listRef} onScroll={onScroll}>

@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { AppSettings, DEFAULT_SETTINGS } from '@shared/types'
+import { AppSettings, DEFAULT_SELECTORS, DEFAULT_SETTINGS } from '@shared/types'
 
 // 极简 JSON 设置持久化，避免引入 ESM/CJS 不兼容的第三方依赖。
 class SettingsStore {
@@ -19,7 +19,18 @@ class SettingsStore {
     try {
       if (existsSync(this.file)) {
         const parsed = JSON.parse(readFileSync(this.file, 'utf-8'))
-        return this.merge(DEFAULT_SETTINGS, parsed)
+        const merged = this.merge(DEFAULT_SETTINGS, parsed)
+        // 迁移：旧版本选择器为空（启发式抓取，易抓到 UI 文案），
+        // 升级为已知的小红书选择器；仅保留用户的调试开关与在线人数选择器。
+        const sel = merged.selectors
+        if (!sel.item && !sel.nickname && !sel.content) {
+          merged.selectors = {
+            ...DEFAULT_SELECTORS,
+            debug: sel.debug,
+            onlineSelector: sel.onlineSelector || DEFAULT_SELECTORS.onlineSelector
+          }
+        }
+        return merged
       }
     } catch (e) {
       console.error('[settings] load failed:', e)

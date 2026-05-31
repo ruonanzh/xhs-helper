@@ -8,6 +8,7 @@ import {
   SelectorConfig
 } from '@shared/types'
 import { settingsStore } from './store'
+import { getLogDir, getLogPath, initLogger, log } from './logger'
 
 const isDev = !app.isPackaged
 const CAPTURE_PARTITION = 'persist:xhs'
@@ -152,13 +153,27 @@ function createCaptureWindow(): void {
 
   captureWindow.webContents.setUserAgent(UA)
 
+  // 阻止弹出新窗口（保持只在唯一抓取窗里），改为在本窗口内导航
+  captureWindow.webContents.setWindowOpenHandler(({ url }) => {
+    log(`[NAV] 拦截弹窗 -> 本窗口加载: ${url}`)
+    captureWindow?.loadURL(url, { userAgent: UA })
+    return { action: 'deny' }
+  })
+
   captureWindow.webContents.on('did-start-loading', () => setCaptureState({ status: 'loading' }))
   captureWindow.webContents.on('did-finish-load', () => {
-    setCaptureState({ status: 'ready', url: captureWindow?.webContents.getURL() ?? '' })
+    const cur = captureWindow?.webContents.getURL() ?? ''
+    setCaptureState({ status: 'ready', url: cur })
+    log(`[NAV] did-finish-load: ${cur}`)
   })
-  captureWindow.webContents.on('did-fail-load', (_e, code, desc) => {
+  captureWindow.webContents.on('did-navigate', (_e, url) => log(`[NAV] did-navigate: ${url}`))
+  captureWindow.webContents.on('did-navigate-in-page', (_e, url) =>
+    log(`[NAV] did-navigate-in-page: ${url}`)
+  )
+  captureWindow.webContents.on('did-fail-load', (_e, code, desc, validatedURL) => {
     if (code === -3) return // ERR_ABORTED（正常跳转）
     setCaptureState({ status: 'error', message: `${code} ${desc}` })
+    log(`[NAV] did-fail-load: ${code} ${desc} ${validatedURL}`)
   })
 
   captureWindow.on('close', (e) => {
@@ -216,9 +231,38 @@ function registerIpc(): void {
     return captureState
   })
 
+  // 重新加载“目标直播间”而非当前页，避免页面被导航跑偏后回不来
   ipcMain.handle(IPC.reload, () => {
-    captureWindow?.webContents.reload()
+    const url = settingsStore.get().url
+    if (!captureWindow || captureWindow.isDestroyed()) createCaptureWindow()
+    if (url) {
+      setCaptureState({ status: 'loading', url, message: undefined })
+      captureWindow?.loadURL(url, { userAgent: UA })
+      log(`[NAV] 手动回到直播间: ${url}`)
+    } else {
+      captureWindow?.webContents.reload()
+    }
     return captureState
+  })
+
+  // 停止抓取：把抓取窗导航到空白页（卸载小红书页面，MutationObserver 与轮询随之停止），
+  // 隐藏窗口并把状态置为 idle。再次点击“加载并抓取”可重新开始。
+  ipcMain.handle(IPC.stopCapture, () => {
+    if (captureWindow && !captureWindow.isDestroyed()) {
+      captureWindow.webContents.stop()
+      captureWindow.loadURL('about:blank')
+      captureWindow.hide()
+    }
+    setCaptureState({ status: 'idle', url: '', message: undefined })
+    log('[CAPTURE] 已停止抓取')
+    return captureState
+  })
+
+  // 退出整个应用（dev 模式下 electron 退出会连带结束 electron-vite/dev server）
+  ipcMain.handle(IPC.quitApp, () => {
+    log('[APP] 用户请求退出应用')
+    isQuitting = true
+    app.quit()
   })
 
   ipcMain.handle(IPC.showCapture, () => {
@@ -245,11 +289,24 @@ function registerIpc(): void {
   // 来自抓取窗 preload 的事件 -> 广播给悬浮窗与控制窗
   ipcMain.on(IPC.captureEvent, (_e, event: LiveEvent) => {
     broadcast(IPC.liveEvent, event)
+    const extra =
+      event.type === 'stats'
+        ? ` | online=${event.online ?? '-'} total=${event.total ?? '-'}`
+        : ''
+    log(
+      `[EVENT] ${event.type} | nick="${event.user?.nickname ?? ''}" | content="${
+        event.content ?? ''
+      }"${extra}`
+    )
   })
 
   ipcMain.on(IPC.captureRawNode, (_e, html: string) => {
     broadcast(IPC.rawNode, html)
+    log(`[RAW] ${html}`)
   })
+
+  ipcMain.handle(IPC.getLogPath, () => getLogPath())
+  ipcMain.handle(IPC.openLogDir, () => shell.openPath(getLogDir()))
 
   ipcMain.on(IPC.captureStatus, (_e, state: Partial<CaptureState>) => {
     setCaptureState(state)
@@ -259,6 +316,7 @@ function registerIpc(): void {
 // ----------------------- 生命周期 -----------------------
 
 app.whenReady().then(() => {
+  initLogger()
   registerIpc()
   createControlWindow()
   createOverlayWindow()

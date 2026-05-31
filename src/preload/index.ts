@@ -32,11 +32,15 @@ const api = {
   setSelectors: (s: SelectorConfig): Promise<AppSettings> => ipcRenderer.invoke(IPC.setSelectors, s),
   loadUrl: (url: string): Promise<CaptureState> => ipcRenderer.invoke(IPC.loadUrl, url),
   reload: (): Promise<CaptureState> => ipcRenderer.invoke(IPC.reload),
+  stopCapture: (): Promise<CaptureState> => ipcRenderer.invoke(IPC.stopCapture),
   showCapture: (): Promise<void> => ipcRenderer.invoke(IPC.showCapture),
   hideCapture: (): Promise<void> => ipcRenderer.invoke(IPC.hideCapture),
+  quitApp: (): Promise<void> => ipcRenderer.invoke(IPC.quitApp),
   setIgnoreMouse: (enabled: boolean): Promise<void> =>
     ipcRenderer.invoke(IPC.overlaySetIgnoreMouse, enabled),
-  resetOverlayPosition: (): Promise<void> => ipcRenderer.invoke(IPC.overlayResetPosition)
+  resetOverlayPosition: (): Promise<void> => ipcRenderer.invoke(IPC.overlayResetPosition),
+  getLogPath: (): Promise<string> => ipcRenderer.invoke(IPC.getLogPath),
+  openLogDir: (): Promise<string> => ipcRenderer.invoke(IPC.openLogDir)
 }
 
 contextBridge.exposeInMainWorld('api', api)
