@@ -37,6 +37,11 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
+    // 强制监听 IPv4，避免 Windows 上 Vite 只绑定 ::1 导致 electron 加载 localhost 时 ERR_CONNECTION_REFUSED
+    server: {
+      host: '127.0.0.1',
+      strictPort: true
+    },
     plugins: [react()],
     build: {
       rollupOptions: {
